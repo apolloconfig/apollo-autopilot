@@ -47,6 +47,18 @@ python3 -m autopilot ancestry apolloconfig/apollo-java /path/to/apollo-java
 python3 -m autopilot report
 ```
 
+## Check a release candidate
+
+For the server and Java client, compare the candidate's committed `CHANGES.md` with the PRs merged since the previous stable release. Supply a full checkout and an exact candidate commit.
+
+```sh
+python3 -m autopilot release-scope --reader-id 12345678 --bot-login example-maintainer \
+  --repo apolloconfig/apollo-java --checkout /path/to/apollo-java \
+  --previous v1.0.0 --version 1.1.0 --commit "$CANDIDATE_SHA"
+```
+
+Review [the discrepancies](docs/operations.md#release-scope) before selecting highlights or starting a release rehearsal. No draft, milestone or GitHub release is modified.
+
 ## Recheck a single thread
 
 For a new comment or review event, a trusted caller can retrieve one item immediately without advancing the batch watermark. Pass the repository and number from verified event metadata. For PRs, add `--expected-head` to reject stale events.

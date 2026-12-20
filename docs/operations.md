@@ -77,6 +77,22 @@ See [the contract example](../examples/contract.json). Supply live hashes, the c
 
 The resulting handoff stays local. Inspect the diff, test log, full module tests, formatting and every acceptance criterion. Check the latest claim, fork, base, head and applicable contribution requirements before seeking approval to open a real PR. Existing review and merge policies remain in force.
 
+## Release scope
+
+Run [the range check](../README.md#check-a-release-candidate) before preparing server or Java client release notes. Replace the example versions and pass the exact 40-character candidate commit. The previous tag must match a published, stable GitHub release in the same project. The tool follows up to 500 first-parent commits. A missing baseline, a shallow checkout or a different changelog version stops the check.
+
+The report reads the committed `CHANGES.md`, even if local edits exist. It associates each first-parent commit with a single merged PR in the same repository by its exact GitHub merge commit. It counts a same-project PR URL as a reference. It cannot judge the wording of the entry.
+
+| Finding | What to review |
+| --- | --- |
+| `unlisted` | Inspect PRs absent from the changelog. Changes under `src/main` and Maven dependencies deserve attention. A formatting change or a CI-only PR may need no entry. |
+| `listed_without_exact_merge` | Check backports, a different merge strategy, references outside the range or a mistaken URL. |
+| `unmatched_commits` | Inspect direct commits, partial results and ambiguous associations manually. |
+| `other_or_missing_milestone` | Compare the PR milestone with the one linked in the changelog. If no milestone is linked, the comparison is unavailable. |
+| `duplicate_links` | Check whether repeating a PR was intentional. |
+
+The fingerprint binds the reported evidence. The result grants no capability, selects no highlights and triggers no workflow. A human still decides which changes deserve a release note.
+
 ## Release rehearsal
 
 Use a separate full checkout and the exact [pinned Skills revision](../autopilot/skills.py). The release scripts require Git, Python, GitHub CLI and jq. Chart rehearsals also require Helm and PyYAML in the interpreter running the CLI. The coordinator checks out the requested commit in a temporary clone, isolates Git and CLI configuration and runs the Skill with `--dry-run`. The metadata adapter uses local tags and changelog entries. It omits live contributor enrichment and cannot validate production credentials.

@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .github import Github
+from .inventory import inventory
 from .followup import inspect_item
 from .development import candidate
 from .artifacts import verify_artifacts
@@ -92,6 +93,16 @@ def parser():
     check.add_argument("manifest", type=Path)
     check.add_argument("--checkout", type=Path, required=True)
     check.add_argument("--folder", type=Path, required=True)
+    scope = sub.add_parser(
+        "release-scope", help="compare a local candidate with public GitHub PR metadata"
+    )
+    scope.add_argument("--reader-id", type=int, required=True)
+    scope.add_argument("--bot-login", required=True)
+    scope.add_argument("--repo", type=repo_name, required=True)
+    scope.add_argument("--checkout", type=Path, required=True)
+    scope.add_argument("--previous", required=True)
+    scope.add_argument("--version", required=True)
+    scope.add_argument("--commit", required=True)
     return p
 
 
@@ -114,6 +125,11 @@ def report(store, folder):
 
 def execute(args):
     action = args.command
+    if action == "release-scope":
+        client = Github(args.reader_id, args.bot_login)
+        return inventory(
+            client, args.checkout, args.repo, args.previous, args.version, args.commit
+        ), 0
     if action == "inspect":
         client = Github(
             args.reader_id, args.bot_login, load(args.responders) if args.responders else None
