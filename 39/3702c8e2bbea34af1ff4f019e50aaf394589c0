@@ -1,0 +1,39 @@
+tests/test_inventory.py
+  s_e48f0edeef4206::t_ac16a4ec19d43e 1-9,11-13,45-49,51,62-64,72,76-77,79-81,94-95,98,103,112-113,123-125,134
+  s_e48f0edeef4206::t_ac3591634731b7 10,14-44,50,52-61,65-71,73-75,78,82-93,96-97,99-102,104-111,114-122,126-133,135-136
+autopilot/cli.py
+  s_e48f0edeef4206::t_c8ff984b4bcaab 12,96-105,128-132
+README.md
+  s_e48f0edeef4206::t_ad0e34df7b695a 50-61
+autopilot/inventory.py
+  s_e48f0edeef4206::t_fb3c99881baf73 1-25,30-36,47-53,55-64,67-69,71-74,79-81,83-84,87,92-94,97-98,100-103,121,123-127,152,154
+  s_e48f0edeef4206::t_2b311a11962344 26-27,37-46,54,65-66,70,75-78,82,88-91,95-96,99,104-120,122,128-151,153,155
+  s_e48f0edeef4206::t_75458a9b10ea2f 28-29,85-86
+docs/operations.md
+  s_e48f0edeef4206::t_ad0e34df7b695a 80-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "393702c8e2bbea34af1ff4f019e50aaf394589c0",
+  "prompts": {},
+  "sessions": {
+    "s_e48f0edeef4206": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28ed2-873d-7e93-be93-fcdd7626ba84",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Jason Song <837658+nobodyiam@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_2b311a11962344": 11,
+    "t_75458a9b10ea2f": 11,
+    "t_ac16a4ec19d43e": 11,
+    "t_ac3591634731b7": 11,
+    "t_ad0e34df7b695a": 11,
+    "t_c8ff984b4bcaab": 11,
+    "t_fb3c99881baf73": 11
+  }
+}
