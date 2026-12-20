@@ -1,11 +1,15 @@
-"""Resolve an audited Skill revision without executing repository instructions."""
+"""Pinned references to the trusted Apollo Skills repository."""
 
+import ast
+import os
+import re
 import subprocess
 from pathlib import Path
 
-from .model import require
+from .model import SHA, require
 
 SKILL_REPO = "https://github.com/apolloconfig/apollo-skills"
+# Offline deployments keep using this revision. Online updates must descend from it.
 SKILL_COMMIT = "ff22c87554e0cc130f08aef0606ebe61c807f480"
 SKILLS = {
     "triage": "apollo-issue-review",
@@ -26,37 +30,104 @@ RELEASE = {
     "apolloconfig/apollo-quick-start": "apollo-quick-start-release",
     "apolloconfig/apollo-helm-chart": "apollo-helm-chart-release",
 }
+NAMES = sorted({*SKILLS.values(), *RELEASE.values()})
 
 
-def reference(name):
-    require(name in {*SKILLS.values(), *RELEASE.values()}, "unknown skill")
+def reference(name, commit=SKILL_COMMIT):
+    require(name in NAMES, "unknown skill")
+    require(isinstance(commit, str) and SHA.fullmatch(commit), "invalid Skill revision")
     return {
         "name": name,
-        "commit": SKILL_COMMIT,
-        "url": f"{SKILL_REPO}/blob/{SKILL_COMMIT}/{name}/SKILL.md",
+        "commit": commit,
+        "url": f"{SKILL_REPO}/blob/{commit}/{name}/SKILL.md",
     }
 
 
-def verify_checkout(path):
-    path = Path(path).resolve()
+def git(path, *args, timeout=20):
+    """Use the deployment Git, without user remotes, credentials, templates or hooks."""
+    return (
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "http.followRedirects=false",
+                *args,
+            ],
+            cwd=path,
+            stdin=subprocess.DEVNULL,
+            check=True,
+            capture_output=True,
+            timeout=timeout,
+            env={
+                "PATH": os.environ["PATH"],
+                "LC_ALL": "C",
+                **{
+                    k: v
+                    for k, v in os.environ.items()
+                    if k.lower() in ("https_proxy", "http_proxy", "all_proxy", "no_proxy")
+                },
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_OPTIONAL_LOCKS": "0",
+            },
+        )
+        .stdout.decode("utf-8")
+        .strip()
+    )
 
-    def git(*args):
-        return subprocess.check_output(
-            ["git", "-C", str(path), *args], text=True, timeout=20
-        ).strip()
 
-    require(git("rev-parse", "HEAD") == SKILL_COMMIT, "unexpected Skill commit")
+def verify_checkout(path, commit=SKILL_COMMIT):
+    path = Path(path).resolve(strict=True)
+    require(git(path, "rev-parse", "--show-toplevel") == str(path), "invalid Skills root")
+    require(git(path, "rev-parse", "HEAD") == commit, "unexpected Skill commit")
     require(
-        not git("status", "--porcelain", "--untracked-files=all", "--ignored"),
+        not git(path, "status", "--porcelain", "--untracked-files=all", "--ignored"),
         "dirty Skill checkout",
     )
-    names = sorted({*SKILLS.values(), *RELEASE.values()})
-    for name in names:
+    tree = git(path, "ls-tree", "-r", "HEAD").splitlines()
+    require(
+        tree and all(line.startswith(("100644 blob ", "100755 blob ")) for line in tree),
+        "links and submodules are not allowed in Skills",
+    )
+    releases = set()
+    for name in NAMES:
         entry = path / name / "SKILL.md"
         require(
-            entry.is_file()
-            and entry.resolve() == entry
-            and "name: " + name in entry.read_text(),
+            entry.is_file() and entry.resolve() == entry and entry.stat().st_size <= 65536,
             "invalid Skill entry",
         )
-    return names
+        text = entry.read_text(encoding="utf-8")
+        header, sep, body = text.partition("\n---\n")
+        require(
+            header.startswith("---\n")
+            and sep
+            and body.strip()
+            and re.findall(r"^name:[ \t]*(.*)$", header, re.MULTILINE) == [name],
+            "invalid Skill metadata",
+        )
+        if name in RELEASE.values():
+            script = entry.parent / "scripts" / "release_flow.py"
+            require(script.is_file() and script.resolve() == script, "missing release script")
+            releases.add(script)
+    # Check the syntax of helpers too. Refresh must never import or run upstream code.
+    for script in path.glob("*/scripts/**/*.py"):
+        require(script.is_file() and script.resolve() == script, "invalid Skill script")
+        try:
+            source = script.read_bytes()
+            compile(source, str(script), "exec", dont_inherit=True)
+            if script in releases:
+                require(
+                    any(
+                        isinstance(n, ast.Constant) and n.value == "--dry-run"
+                        for n in ast.walk(ast.parse(source))
+                    ),
+                    "missing release dry run",
+                )
+        except (SyntaxError, RecursionError) as exc:
+            raise ValueError("invalid Skill script") from exc
+    return NAMES.copy()

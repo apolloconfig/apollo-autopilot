@@ -21,7 +21,7 @@ from .model import (
     timestamp,
     url,
 )
-from .skills import SKILLS, reference
+from .skills import SKILL_COMMIT, SKILLS, reference
 from .health import health_alerts
 
 
@@ -55,7 +55,7 @@ def run_scan(
         store.release(resource, fence)
 
 
-def packet(row):
+def packet(row, skill_commit=SKILL_COMMIT):
     """A work request is evidence for another worker, never a capability."""
     item = json.loads(row["data"])
     worker = row["worker"]
@@ -65,7 +65,7 @@ def packet(row):
         "revision": row["revision"],
         "action": worker,
         "capabilities": [],
-        "skill": reference(SKILLS[worker]),
+        "skill": reference(SKILLS[worker], skill_commit),
         "reason": row["reason"],
         "source": url(item),
         "input": {k: item[k] for k in ("updated", "thread_digest", "comment_count")},
@@ -118,7 +118,7 @@ def packet(row):
     return handoff
 
 
-def prepare(store, at=None):
+def prepare(store, at=None, *, skill_commit=SKILL_COMMIT):
     """A restart can pick up unfinished local work. Never execute remote content."""
     count = 0
     for row in store.rows():
@@ -139,7 +139,7 @@ def prepare(store, at=None):
         except Guard:
             continue
         try:
-            count += store.finish(row, packet(row), resource, fence, at or now())
+            count += store.finish(row, packet(row, skill_commit), resource, fence, at or now())
         finally:
             store.release(resource, fence)
     return count

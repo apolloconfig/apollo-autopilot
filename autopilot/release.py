@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from .model import SHA, digest, require, timestamp
-from .skills import RELEASE, reference, verify_checkout
+from .skills import RELEASE, SKILL_COMMIT, reference, verify_checkout
 
 SERVER = "apolloconfig/apollo"
 JAVA = SERVER + "-java"
@@ -46,7 +46,7 @@ CHANNELS = {
 }
 
 
-def plan(repo, version, commit, body, expires, **options):
+def plan(repo, version, commit, body, expires, *, skill_commit=SKILL_COMMIT, **options):
     require(
         repo in RELEASE and VERSION.fullmatch(version) and SHA.fullmatch(commit),
         "invalid release target",
@@ -95,7 +95,7 @@ def plan(repo, version, commit, body, expires, **options):
         "commit": commit,
         "announcement_sha256": hashlib.sha256(body.encode()).hexdigest(),
         "expires": expires,
-        "skill": reference(RELEASE[repo]),
+        "skill": reference(RELEASE[repo], skill_commit),
         "channels": list(CHANNELS[repo]),
         "gates": list(GATES[repo]),
         "options": options,
@@ -104,9 +104,9 @@ def plan(repo, version, commit, body, expires, **options):
     return {**request, "fingerprint": digest(request)}
 
 
-def next_step(request, receipts, at):
+def next_step(request, receipts, at, *, skill_commit=SKILL_COMMIT):
     """Reconcile in order. Missing or uncertain evidence never implies success."""
-    verify_plan(request)
+    verify_plan(request, skill_commit=skill_commit)
     require(timestamp(at) < timestamp(request["expires"]), "expired plan")
     steps = request["gates"]
     require(not set(receipts) - set(steps), "receipt outside scope")
@@ -126,11 +126,15 @@ def next_step(request, receipts, at):
     return {"step": None, "state": "check_artifacts_and_acceptance"}
 
 
-def verify_plan(request):
+def verify_plan(request, *, skill_commit=SKILL_COMMIT):
     require(
         digest({k: v for k, v in request.items() if k != "fingerprint"})
         == request["fingerprint"],
         "plan changed",
+    )
+    require(
+        isinstance(request.get("options"), dict) and "skill_commit" not in request["options"],
+        "unexpected Skill override",
     )
     baseline = plan(
         request["repo"],
@@ -138,16 +142,17 @@ def verify_plan(request):
         request["commit"],
         "preview",
         request["expires"],
+        skill_commit=skill_commit,
         **request["options"],
     )
     for k in baseline.keys() - {"announcement_sha256", "fingerprint"}:
         require(request[k] == baseline[k], "unapproved release arguments")
 
 
-def rehearse(request, skills, checkout, chart_diff=b""):
+def rehearse(request, skills, checkout, chart_diff=b"", *, skill_commit=SKILL_COMMIT):
     """Use a throwaway clone. Some Skills create drafts even in dry-run mode."""
-    verify_plan(request)
-    verify_checkout(skills)
+    verify_plan(request, skill_commit=skill_commit)
+    verify_checkout(skills, skill_commit)
     repo = request["repo"]
     script = Path(skills).resolve() / RELEASE[repo] / "scripts" / "release_flow.py"
     with tempfile.TemporaryDirectory(prefix="release-preview-") as folder:
@@ -240,6 +245,7 @@ def rehearse(request, skills, checkout, chart_diff=b""):
             "metadata": "offline tags and changelog, no contributor enrichment",
             "mode": "dry-run",
             "plan": request["fingerprint"],
+            "skill": request["skill"],
             "exit": p.returncode,
             "log": p.stdout + p.stderr,
         }

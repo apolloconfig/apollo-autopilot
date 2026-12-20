@@ -93,15 +93,62 @@ The report reads the committed `CHANGES.md`, even if local edits exist. It assoc
 
 The fingerprint binds the reported evidence. The result grants no capability, selects no highlights and triggers no workflow. A human still decides which changes deserve a release note.
 
+## Refresh Apollo Skills
+
+A private, shared revision cache lets two scans and a release worker use the same selection. This option trusts the maintainers of [apollo-skills](https://github.com/apolloconfig/apollo-skills) and changes which scripts a future rehearsal may run. Keep the cache out of the source checkout. Use a separate account and a sandbox for execution.
+
+```sh
+cache="$HOME/.local/state/apollo-skill-cache"
+python3 -m autopilot --skill-cache "$cache" refresh-skills
+python3 -m autopilot --skill-cache "$cache" skills-status
+python3 -m autopilot --skill-cache "$cache" verify-skills
+python3 -m autopilot --skill-cache "$cache" scan \
+  --reader-id 12345678 --bot-login example-maintainer \
+  --repo apolloconfig/apollo --repo apolloconfig/apollo-java
+```
+
+Pass `--skill-cache` before the subcommand. Without it, the command keeps the [bundled revision](../autopilot/skills.py) and never checks for updates. Refresh requires a local filesystem with advisory locks and atomic renames.
+
+| Invocation | Skill selection |
+| --- | --- |
+| `scan`, `plan-release`, `rehearse` with a fresh request | Check `refs/heads/main` if at least six hours have passed since the previous success. Use one selection for the operation. |
+| `inspect`, `candidate`, `read-skill`, `verify-skills`, `skills-status` | Use local state. An inspection still reads its target issue or PR. |
+| Existing handoff or saved release plan | Use the recorded commit, even after an upgrade. |
+| `refresh-skills --force` | Check immediately, with the same source and validation rules. |
+
+This is an elapsed-time check at invocation. No background timer runs. Writers take a lock and recheck the clock. Each candidate comes from the fixed public repository at the exact advertised tip. It must descend from the last accepted revision or the initial bundled revision. The coordinator validates clean Git state, regular files, registered entry names, Python syntax and the dry-run option of all four release flows. It never imports the candidate during refresh. Static checks cannot establish that a script is safe or compatible with a live publisher.
+
+Each accepted revision has a directory named by its full commit. Only a completed validation can replace `active.json`. Preserve all directories referenced by ongoing tasks and the manifest together. A reader can keep using its version throughout an update.
+
+If a fetch or validation fails, `skills-status` shows the error stage, observed tip if known, active commit, last success and next eligible check. Scans can still reconcile GitHub. An explicit failed refresh exits with code 2. The next eligible call retries after 15 minutes. On first startup without an installed copy, scans can still link to the bundled pin, but reading files and running scripts from the cache require a verified installation. A modified copy fails verification. Recover a clean copy at the same revision before resuming.
+
+Use the handoff's exact name and commit to resolve its instructions. For example, given a previously accepted revision in `$revision`, a read-only adapter can retrieve the entry as JSON.
+
+```sh
+python3 -m autopilot --skill-cache "$cache" read-skill apollo-issue-review --commit "$revision"
+```
+
+Treat text as guidance within the worker's capabilities. It cannot grant additional tools, GitHub access or release permissions. Tasks sharing the same item, evidence revision and role keep their existing handoff. A changed revision receives a new handoff.
+
 ## Release rehearsal
 
-Use a separate full checkout and the exact [pinned Skills revision](../autopilot/skills.py). The release scripts require Git, Python, GitHub CLI and jq. Chart rehearsals also require Helm and PyYAML in the interpreter running the CLI. The coordinator checks out the requested commit in a temporary clone, isolates Git and CLI configuration and runs the Skill with `--dry-run`. The metadata adapter uses local tags and changelog entries. It omits live contributor enrichment and cannot validate production credentials.
+For a fixed installation, use a separate full checkout and the exact [pinned Skills revision](../autopilot/skills.py). The release scripts require Git, Python, GitHub CLI and jq. Chart rehearsals also require Helm and PyYAML in the interpreter running the CLI. The coordinator checks out the requested commit in a temporary clone, isolates Git and CLI configuration and runs the Skill with `--dry-run`. The metadata adapter uses local tags and changelog entries. It omits live contributor enrichment and cannot validate production credentials.
 
 ```sh
 python3 -m autopilot verify-skills /srv/apollo-skills
 python3 -m autopilot rehearse request.json --skills /srv/apollo-skills \
   --checkout /srv/checkouts/apollo-java
 ```
+
+To use the revision cache, save the plan and keep the original request separately. The first command may refresh. Rehearsing a saved plan resolves a previously accepted, matching checkout locally and never polls for an upgrade.
+
+```sh
+python3 -m autopilot --skill-cache "$cache" plan-release request.json > plan.json
+python3 -m autopilot --skill-cache "$cache" rehearse plan.json \
+  --checkout /srv/checkouts/apollo-java
+```
+
+A fresh `rehearse request.json` can also select the latest verified Skill. The result includes the Skill reference and the plan fingerprint. When calling `next_step` from a trusted adapter, resolve the recorded revision through `SkillCache.checkout` first and pass that trusted revision as `skill_commit`. A different revision changes the fingerprint. Never reuse receipts from another plan. The CLI exposes rehearsal only.
 
 Start with [an example request](../examples/release.json). Server and Java use `next_snapshot` and `highlights`. Server also accepts `branch` and `previous`. Quick Start takes the release version. Helm requires the SHA-256 of a two-chart version diff in `chart_patch` and the exact file through `--chart-diff`.
 

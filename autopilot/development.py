@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .model import SHA, require
+from .skills import SKILL_COMMIT, reference
 
 
 def qualify(item, contract):
@@ -257,11 +258,21 @@ def maven_test(tree, tools, cache, java, module, test, log, agent=None):
         }
 
 
-def candidate(store, contract, checkout, folder, test_patch, fix_patch, tools, cache):
+def candidate(
+    store,
+    contract,
+    checkout,
+    folder,
+    test_patch,
+    fix_patch,
+    tools,
+    cache,
+    *,
+    skill_commit=SKILL_COMMIT,
+):
     """Validate a local Skill-produced patch. The operator supplies the contract."""
     import json
     from .model import canonical, digest, now, save
-    from .skills import reference
 
     key = contract["issue"]
     t = store.valid_task(key, "prepare_patch", now())
@@ -338,7 +349,7 @@ def candidate(store, contract, checkout, folder, test_patch, fix_patch, tools, c
             "revision": t["revision"],
             "contract": digest(contract),
             "proofs": proofs,
-            "skill": reference("apollo-pr-review"),
+            "skill": reference("apollo-pr-review", skill_commit),
             "state": "local_review_only",
             "branch": "codex/" + topic,
             "capabilities": [],

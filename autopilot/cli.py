@@ -17,7 +17,8 @@ from .health import report_health
 from .model import Guard, canonical, load, now, repo_name, require, save
 from .release import plan, rehearse
 from .replay import drill, replay
-from .skills import verify_checkout
+from .skill_cache import SkillCache
+from .skills import NAMES, SKILL_COMMIT, verify_checkout
 from .store import Store
 from .worker import (
     ancestry,
@@ -34,6 +35,7 @@ from .worker import (
 def parser():
     p = argparse.ArgumentParser(prog="apollo-autopilot", description=__doc__)
     p.add_argument("--state", type=Path, default=Path.home() / ".local/state/apollo-autopilot")
+    p.add_argument("--skill-cache", type=Path, help="private Apollo Skills revision cache")
     sub = p.add_subparsers(dest="command", required=True)
     scan = sub.add_parser(
         "scan", help="run one read-only reconciliation and write local reports"
@@ -66,7 +68,19 @@ def parser():
     r = sub.add_parser("replay", help="check scenario timelines")
     r.add_argument("scenarios", nargs="+", type=Path)
     verify = sub.add_parser("verify-skills")
-    verify.add_argument("checkout", type=Path)
+    verify.add_argument("checkout", nargs="?", type=Path)
+    update = sub.add_parser(
+        "refresh-skills", help="check the upstream Skills main branch if due"
+    )
+    update.add_argument("--force", action="store_true", help="ignore the local refresh timer")
+    sub.add_parser("skills-status", help="show local selection without a network call")
+    guide = sub.add_parser(
+        "read-skill", help="read a verified Skill entry without executing it"
+    )
+    guide.add_argument("name", choices=NAMES)
+    guide.add_argument("--commit", help="reuse a previously accepted revision")
+    release = sub.add_parser("plan-release", help="pin the release inputs including the Skill")
+    release.add_argument("request", type=Path)
     tags = sub.add_parser("ancestry", help="check tag ancestry in a matching full clone")
     tags.add_argument("repo", type=repo_name)
     tags.add_argument("checkout", type=Path)
@@ -78,7 +92,7 @@ def parser():
     resume.add_argument("scope")
     preview = sub.add_parser("rehearse", help="preview a release with the pinned Skills")
     preview.add_argument("request", type=Path)
-    preview.add_argument("--skills", type=Path, required=True)
+    preview.add_argument("--skills", type=Path)
     preview.add_argument("--checkout", type=Path, required=True)
     preview.add_argument("--chart-diff", type=Path)
     change = sub.add_parser(
@@ -123,8 +137,74 @@ def report(store, folder):
     }
 
 
+def release_command(args, cache):
+    if args.command == "rehearse":
+        require(bool(cache) != bool(args.skills), "select either --skill-cache or --skills")
+    raw = load(args.request)
+    require(isinstance(raw, dict) and "skill_commit" not in raw, "invalid release input")
+    revision = SKILL_COMMIT
+    if "fingerprint" in raw:
+        # A persisted plan is never rebuilt against today's main.
+        require(
+            args.command == "rehearse" and isinstance(raw.get("skill"), dict),
+            "expected a saved release plan",
+        )
+        if cache:
+            revision = raw["skill"]["commit"]
+        request = raw
+    else:
+        if cache:
+            revision = refresh(cache)["commit"]
+        request = plan(**raw, skill_commit=revision)
+    if args.command == "plan-release":
+        if cache:
+            cache.checkout(revision)
+        return request, 0
+    path = cache.checkout(revision) if cache else args.skills
+    result = rehearse(
+        request,
+        path,
+        args.checkout,
+        args.chart_diff.read_bytes() if args.chart_diff else b"",
+        skill_commit=revision,
+    )
+    return result, result["exit"]
+
+
+def refresh(cache, *, force=False):
+    info = cache.refresh(force=force)
+    if info["error"]:
+        print(
+            "Skill refresh failed at " + info["error"] + ". Retaining the previous pin.",
+            file=sys.stderr,
+        )
+    return info
+
+
 def execute(args):
     action = args.command
+    cache = SkillCache(args.skill_cache) if args.skill_cache else None
+    if action in ("refresh-skills", "skills-status", "read-skill"):
+        require(cache, "specify --skill-cache")
+        if action == "skills-status":
+            return cache.status(), 0
+        if action == "read-skill":
+            return cache.guide(args.name, args.commit), 0
+        info = refresh(cache, force=args.force)
+        return info, 2 if info["error"] else 0
+    if action in ("plan-release", "rehearse"):
+        return release_command(args, cache)
+    if action == "verify-skills":
+        require(bool(cache) != bool(args.checkout), "select a Skill cache or checkout")
+        if cache:
+            cache.checkout()
+            return NAMES, 0
+        return verify_checkout(args.checkout), 0
+    # Use a single revision throughout the operation. Inspection never polls Skills.
+    skills = None
+    if cache and action in ("scan", "inspect", "candidate"):
+        skills = refresh(cache) if action == "scan" else cache.status()
+    revision = skills["commit"] if skills else SKILL_COMMIT
     if action == "release-scope":
         client = Github(args.reader_id, args.bot_login)
         return inventory(
@@ -134,24 +214,15 @@ def execute(args):
         client = Github(
             args.reader_id, args.bot_login, load(args.responders) if args.responders else None
         )
-        return inspect_item(client, args.repo, args.kind, args.number, args.expected_head), 0
+        return inspect_item(
+            client, args.repo, args.kind, args.number, args.expected_head, skill_commit=revision
+        ), 0
     if action == "drill":
         return drill(), 0
     if action == "replay":
         return [replay(f) for f in args.scenarios], 0
     if action == "verify-artifacts":
         return verify_artifacts(load(args.manifest), args.checkout, args.folder), 0
-    if action == "verify-skills":
-        return verify_checkout(args.checkout), 0
-    if action == "rehearse":
-        request = plan(**load(args.request))
-        result = rehearse(
-            request,
-            args.skills,
-            args.checkout,
-            args.chart_diff.read_bytes() if args.chart_diff else b"",
-        )
-        return result, result["exit"]
     folder = args.state.resolve()
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
     require(not folder.stat().st_mode & 0o077, "state directory must be private (0700)")
@@ -166,6 +237,7 @@ def execute(args):
                 args.fix_patch.read_bytes(),
                 args.tools,
                 args.cache,
+                skill_commit=revision,
             ), 0
         if action == "audit":
             return [dict(r) for r in store.con.execute("SELECT * FROM audit ORDER BY seq")], 0
@@ -204,7 +276,8 @@ def execute(args):
         result = {
             "repos": len(results),
             "workflows": flows,
-            "new_handoffs": prepare(store),
+            "new_handoffs": prepare(store, skill_commit=revision),
+            **({"skills": skills} if skills else {}),
             **report(store, folder),
         }
         incomplete = any("error" in r for r in results) or any(

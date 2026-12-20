@@ -5,7 +5,7 @@ from contextlib import closing
 
 from .github import FIELDS, META, normalize, nodes, machine, responder
 from .model import SHA, digest, item_id, now, require, url
-from .skills import SKILLS
+from .skills import SKILL_COMMIT, SKILLS
 from .store import Store
 from .worker import packet
 
@@ -31,7 +31,7 @@ def hints(node, bot, roster=None):
     }
 
 
-def inspect_item(client, repo, kind, number, expected_head=None):
+def inspect_item(client, repo, kind, number, expected_head=None, *, skill_commit=SKILL_COMMIT):
     """Read identifiers from a trusted caller. Ignore webhook bodies and authorization claims."""
     key = item_id(repo, kind, number)
     if expected_head is not None:
@@ -84,7 +84,7 @@ def inspect_item(client, repo, kind, number, expected_head=None):
         ],
     }
     if row["worker"] in SKILLS:
-        result["handoff"] = packet(row)
+        result["handoff"] = packet(row, skill_commit)
     if kind == "issue" and row["worker"] in ("qualify", "diagnose", "triage"):
         result["context_hints"] = hints(node, client.bot, roster)
     if row["worker"] in ("track", "verify", "follow_up"):
