@@ -1,0 +1,25 @@
+{
+  "issue": "example/project:issue:17",
+  "revision": "replace-with-current-task-revision",
+  "thread": "replace-with-thread-digest",
+  "base": "1111111111111111111111111111111111111111",
+  "kind": "bug",
+  "module": "apollo-demo",
+  "scope": "Preserve quoted values",
+  "non_goals": "No API or schema change",
+  "acceptance": "Both a quoted value and an ordinary value round-trip",
+  "version": "1.0.0",
+  "reproduction": "Round-trip a quoted value",
+  "actual": "Value is truncated",
+  "expected": "Value is preserved",
+  "security": false,
+  "breaking": false,
+  "unclaimed": true,
+  "patches": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  ],
+  "test": "RoundTripTest",
+  "failure_contains": "quotedValueShouldRoundTrip",
+  "jdk": 21
+}

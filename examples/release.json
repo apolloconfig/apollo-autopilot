@@ -1,0 +1,11 @@
+{
+  "repo": "apolloconfig/apollo-java",
+  "version": "1.2.3",
+  "commit": "1111111111111111111111111111111111111111",
+  "body": "Example announcement draft. Local rehearsal only.",
+  "expires": "2030-01-01T00:00:00Z",
+  "next_snapshot": "1.3.0-SNAPSHOT",
+  "highlights": [
+    12
+  ]
+}

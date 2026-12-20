@@ -1,0 +1,37 @@
+{
+  "case": "contributor-claim",
+  "events": [
+    {
+      "target": "server/default",
+      "type": "open",
+      "expect": "in_progress"
+    },
+    {
+      "target": "server/default",
+      "type": "claim",
+      "expect": "assist_contributor"
+    },
+    {
+      "target": "server/default",
+      "type": "merged",
+      "commit": "s1",
+      "expect": "await_release"
+    },
+    {
+      "target": "server/default",
+      "type": "artifact",
+      "commit": "s1",
+      "verified": true,
+      "proof": "fixture-archive-s1",
+      "expect": "await_acceptance"
+    },
+    {
+      "target": "server/default",
+      "type": "acceptance",
+      "commit": "s1",
+      "result": "passed",
+      "proof": "smoke-s1",
+      "expect": "delivered"
+    }
+  ]
+}

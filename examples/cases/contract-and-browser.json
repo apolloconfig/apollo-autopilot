@@ -1,0 +1,81 @@
+{
+  "case": "contract-and-browser",
+  "events": [
+    {
+      "target": "spec/default",
+      "type": "open",
+      "expect": "in_progress"
+    },
+    {
+      "target": "server/default",
+      "type": "open",
+      "expect": "in_progress"
+    },
+    {
+      "target": "spec/default",
+      "type": "merged",
+      "commit": "a1",
+      "expect": "in_progress"
+    },
+    {
+      "target": "spec/default",
+      "type": "artifact",
+      "commit": "a1",
+      "verified": true,
+      "proof": "fixture-archive-a1",
+      "expect": "in_progress"
+    },
+    {
+      "target": "spec/default",
+      "type": "acceptance",
+      "commit": "a1",
+      "result": "passed",
+      "proof": "smoke-a1",
+      "expect": "in_progress"
+    },
+    {
+      "target": "server/default",
+      "type": "merged",
+      "commit": "w1",
+      "expect": "await_release"
+    },
+    {
+      "target": "server/default",
+      "type": "artifact",
+      "commit": "w1",
+      "verified": true,
+      "proof": "fixture-archive-w1",
+      "expect": "await_acceptance"
+    },
+    {
+      "target": "server/default",
+      "type": "acceptance",
+      "commit": "w1",
+      "result": "failed",
+      "proof": "smoke-w1",
+      "expect": "acceptance_failed"
+    },
+    {
+      "target": "server/default",
+      "type": "merged",
+      "commit": "w2",
+      "expect": "await_release"
+    },
+    {
+      "target": "server/default",
+      "type": "artifact",
+      "commit": "w2",
+      "verified": true,
+      "proof": "fixture-archive-w2",
+      "expect": "await_acceptance"
+    },
+    {
+      "target": "server/default",
+      "type": "acceptance",
+      "commit": "w2",
+      "result": "passed",
+      "proof": "smoke-w2",
+      "expect": "delivered"
+    }
+  ]
+}

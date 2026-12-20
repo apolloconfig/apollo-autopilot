@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+PYTHON=$(command -v "${PYTHON:-python3}")
+private=$(mktemp -d)
+trap 'rm -rf "$private"' EXIT HUP INT TERM
+export HOME="$private" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_CONFIG_DIR
+"$PYTHON" -B -W error -m unittest discover -s tests -t .
+"$PYTHON" -B -m autopilot replay examples/cases/*.json >/dev/null
+"$PYTHON" -B -m autopilot drill

@@ -1,0 +1,183 @@
+"""One-shot commands. None opens a PR, sends a message or publishes a release."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+from .github import Github
+from .development import candidate
+from .health import report_health
+from .model import Guard, canonical, load, now, repo_name, require, save
+from .release import plan, rehearse
+from .replay import drill, replay
+from .skills import verify_checkout
+from .store import Store
+from .worker import (
+    ancestry,
+    buckets,
+    decision_digest,
+    handoffs,
+    markdown,
+    prepare,
+    run_scan,
+    weekly,
+)
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="apollo-autopilot", description=__doc__)
+    p.add_argument("--state", type=Path, default=Path.home() / ".local/state/apollo-autopilot")
+    sub = p.add_subparsers(dest="command", required=True)
+    scan = sub.add_parser(
+        "scan", help="run one read-only reconciliation and write local reports"
+    )
+    scan.add_argument("--reader-id", type=int, required=True)
+    scan.add_argument("--bot-login", required=True)
+    group = scan.add_mutually_exclusive_group(required=True)
+    group.add_argument("--repo", action="append", type=repo_name)
+    group.add_argument("--org")
+    scan.add_argument("--days", type=int, default=35)
+    scan.add_argument("--full", action="store_true", help="refresh the closed-item window")
+    scan.add_argument("--discussions", action="store_true")
+    scan.add_argument(
+        "--workflow", action="append", default=[], help="owner/repo/numeric_workflow_id"
+    )
+    scan.add_argument("--export", type=Path, help="private output for offline inspection")
+    sub.add_parser("report", help="regenerate local reports without network access")
+    sub.add_parser("drill", help="simulate 14 days without approvals")
+    r = sub.add_parser("replay", help="check scenario timelines")
+    r.add_argument("scenarios", nargs="+", type=Path)
+    verify = sub.add_parser("verify-skills")
+    verify.add_argument("checkout", type=Path)
+    tags = sub.add_parser("ancestry", help="check tag ancestry in a matching full clone")
+    tags.add_argument("repo", type=repo_name)
+    tags.add_argument("checkout", type=Path)
+    sub.add_parser("audit", help="print local event history as JSON")
+    pause = sub.add_parser("pause")
+    pause.add_argument("scope")
+    pause.add_argument("--reason", required=True)
+    resume = sub.add_parser("resume")
+    resume.add_argument("scope")
+    preview = sub.add_parser("rehearse", help="preview a release with the pinned Skills")
+    preview.add_argument("request", type=Path)
+    preview.add_argument("--skills", type=Path, required=True)
+    preview.add_argument("--checkout", type=Path, required=True)
+    preview.add_argument("--chart-diff", type=Path)
+    change = sub.add_parser(
+        "candidate", help="validate a scoped test and fix in a new local worktree"
+    )
+    change.add_argument("contract", type=Path)
+    for arg in ("checkout", "tools", "cache", "test-patch", "fix-patch"):
+        change.add_argument("--" + arg, type=Path, required=True)
+    return p
+
+
+def report(store, folder):
+    groups = buckets(store)
+    output = folder / "reports"
+    save(output / "queue.md", markdown(store))
+    save(output / "weekly.json", canonical(weekly(store, now())))
+    save(output / "queue.json", canonical(groups))
+    save(output / "handoffs.json", canonical(handoffs(store)))
+    notices = decision_digest(store)
+    save(output / "notices.json", canonical(notices))
+    return {
+        "queues": {k: len(v) for k, v in groups.items()},
+        "notice_count": len(notices["notices"]),
+        "excluded": store.one("SELECT count(*) FROM tasks WHERE worker='private'")[0],
+        "reports": str(output),
+    }
+
+
+def execute(args):
+    action = args.command
+    if action == "drill":
+        return drill(), 0
+    if action == "replay":
+        return [replay(f) for f in args.scenarios], 0
+    if action == "verify-skills":
+        return verify_checkout(args.checkout), 0
+    if action == "rehearse":
+        request = plan(**load(args.request))
+        result = rehearse(
+            request,
+            args.skills,
+            args.checkout,
+            args.chart_diff.read_bytes() if args.chart_diff else b"",
+        )
+        return result, result["exit"]
+    folder = args.state.resolve()
+    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    require(not folder.stat().st_mode & 0o077, "state directory must be private (0700)")
+    with closing(Store(folder / "state.sqlite")) as store:
+        if action == "candidate":
+            return candidate(
+                store,
+                load(args.contract),
+                args.checkout,
+                folder,
+                args.test_patch.read_bytes(),
+                args.fix_patch.read_bytes(),
+                args.tools,
+                args.cache,
+            ), 0
+        if action == "audit":
+            return [dict(r) for r in store.con.execute("SELECT * FROM audit ORDER BY seq")], 0
+        if action in ("pause", "resume"):
+            if action == "pause":
+                require(args.reason.strip(), "provide a pause reason")
+            store.pause(args.scope, args.reason if action == "pause" else None, now())
+            return {"scope": args.scope, "action": action, **report(store, folder)}, 0
+        if action == "ancestry":
+            return ancestry(store, args.repo, args.checkout), 0
+        if action == "report":
+            return report(store, folder), 0
+        require(1 <= args.days <= 365, "invalid lookback")
+        client = Github(args.reader_id, args.bot_login)
+        repos = client.org(args.org) if args.org else list(dict.fromkeys(args.repo))
+        require(repos, "no public projects found")
+        results = []
+        for name in repos:
+            try:
+                r = run_scan(
+                    store,
+                    client,
+                    name,
+                    days=args.days,
+                    discussions=args.discussions,
+                    export=args.export,
+                    full=args.full,
+                )
+            except Guard as exc:
+                r = {"repo": name, "error": str(exc)}
+            results.append(r)
+            print(canonical(r), file=sys.stderr, flush=True)
+        flows = report_health(store, client, args.workflow, now())
+        result = {
+            "repos": len(results),
+            "workflows": flows,
+            "new_handoffs": prepare(store),
+            **report(store, folder),
+        }
+        incomplete = any("error" in r for r in results) or any(
+            f["status"] == "unavailable" for f in flows
+        )
+        return result, 2 if incomplete else 0
+
+
+def main(argv=None):
+    os.umask(0o077)
+    try:
+        result, code = execute(parser().parse_args(argv))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return code
+    except (Guard, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        print(
+            str(exc) if isinstance(exc, Guard) else f"Operation stopped ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+        return 2
