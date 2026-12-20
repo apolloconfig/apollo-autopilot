@@ -323,7 +323,8 @@ def weekly(store, at):
             roles[row["worker"]] += 1
         if i.get("merged_at") and i["merged_at"] >= cutoff:
             merged += 1
-        if i["created"] >= cutoff and i["first_response"] and not i["partial_comments"]:
+        partial = i["partial_comments"] or i.get("partial_reviews", False)
+        if i["created"] >= cutoff and i["first_response"] and not partial:
             response.append(
                 round(
                     (timestamp(i["first_response"]) - timestamp(i["created"])).total_seconds()
@@ -337,7 +338,7 @@ def weekly(store, at):
             stale.append(url(i))
         if (
             not i["first_response"]
-            and not i["partial_comments"]
+            and not partial
             and i["created"] < cutoff
             and not i["machine"]
         ):

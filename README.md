@@ -47,6 +47,17 @@ python3 -m autopilot ancestry apolloconfig/apollo-java /path/to/apollo-java
 python3 -m autopilot report
 ```
 
+## Recheck a single thread
+
+For a new comment or review event, a trusted caller can retrieve one item immediately without advancing the batch watermark. Pass the repository and number from verified event metadata. For PRs, add `--expected-head` to reject stale events.
+
+```sh
+python3 -m autopilot inspect --reader-id 12345678 --bot-login example-maintainer \
+  --repo apolloconfig/apollo-java --kind issue --number 17
+```
+
+The JSON response identifies the next worker and the evidence that needs review. It contains no raw comment text or write capability. Use the same [responder policy](docs/operations.md) for event and batch reads.
+
 ## How work moves
 
 | Existing event handlers | Autopilot | Maintainers |

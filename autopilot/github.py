@@ -9,7 +9,7 @@ from urllib.parse import quote
 from .model import Guard, NAME, SHA, add, digest, item_id, repo_name, require
 
 PAGE = "pageInfo { hasNextPage endCursor }"
-AUTHOR = "author { __typename login }"
+AUTHOR = "author { __typename login ... on User { databaseId } }"
 COMMENT = AUTHOR + " authorAssociation createdAt updatedAt body"
 COMMON = "number title createdAt updatedAt " + AUTHOR
 THREAD = "comments(last:20) { totalCount nodes { " + COMMENT + " } }"
@@ -41,7 +41,7 @@ FIELDS = {
           ... on StatusContext { context state }
         }
       }}}}}
-      reviewThreads(first:80){totalCount nodes{isResolved isOutdated}}
+      reviewThreads(first:80){totalCount nodes{isResolved comments(first:1){nodes{state}}}}
       reviews(last:40){totalCount nodes{author{__typename login} state commit{oid} submittedAt}}
     """,
     "discussion": COMMON
@@ -79,14 +79,40 @@ def machine(node, bot):
     ).lower() == bot.lower()
 
 
-def comment_facts(node, bot):
+def responder(comment, roster=None):
+    # GitHub may hide membership from a reader outside the organization.
+    # A pinned roster only classifies responses, never permissions.
+    if roster is not None:
+        return (comment.get("author") or {}).get("databaseId") in roster
+    return comment.get("authorAssociation") in {"OWNER", "MEMBER", "COLLABORATOR"}
+
+
+def validated_roster(config):
+    require(isinstance(config, dict), "responder map must be an object")
+    for repo, ids in config.items():
+        repo_name(repo)
+        require(
+            isinstance(ids, list)
+            and all(
+                isinstance(uid, int) and not isinstance(uid, bool) and uid > 0 for uid in ids
+            ),
+            "use numeric responder IDs",
+        )
+    return {repo: frozenset(ids) for repo, ids in config.items()}
+
+
+def comment_facts(node, bot, roster=None):
     comments = list(nodes(node["comments"]))
     short = truncated(node["comments"]) or any(truncated(c.get("replies")) for c in comments)
     comments += [r for c in comments for r in nodes(c.get("replies"))]
     people = sorted([c for c in comments if not machine(c, bot)], key=lambda c: c["createdAt"])
     last = people[-1] if people else {}
     prose = re.sub(r"https?://[^\s)]+|\x60[^\x60]+\x60", "", last.get("body", ""))
-    staff = {"OWNER", "MEMBER", "COLLABORATOR"}
+    answered = bool(last and user(last) != user(node) and responder(last, roster))
+    stable = [
+        (user(c), c["createdAt"], c.get("updatedAt"), c.get("body", ""), responder(c, roster))
+        for c in comments
+    ]
     claim = re.compile(
         r"我(?:想|可以|来|准备|正在|已经|愿意).{0,7}(?:修复|解决|认领|提交|处理|试试|提.?pr)|"
         r"\b(?:i(?:'d like to| will|'ll| can| am|.m)?|let me|can i)\s+"
@@ -95,7 +121,7 @@ def comment_facts(node, bot):
     )
     return {
         "comment_count": node["comments"]["totalCount"],
-        "thread_digest": digest(comments),
+        "thread_digest": digest(stable),
         "partial_comments": short,
         "last_human": last.get("createdAt"),
         "question": bool(
@@ -112,11 +138,11 @@ def comment_facts(node, bot):
                 re.I,
             )
         ),
-        "last_by_staff": last.get("authorAssociation") in staff,
+        "last_by_staff": answered,
         "first_response": next((c["createdAt"] for c in people if user(c) != user(node)), None),
         "claim_signal": any(claim.search(c["body"]) for c in people),
         "needs_information": bool(
-            last.get("authorAssociation") in staff
+            answered
             and re.search(
                 r"[?？]|请.{0,12}(?:提供|补充|补一下|给出|确认|贴一下)|could you|please (?:provide|share)",
                 last.get("body", ""),
@@ -142,7 +168,13 @@ def pr_facts(n, bot):
             for c in nodes(contexts)
         ]
     )
-    reviews = nodes(n["reviews"])
+    # A reviewer can see their own draft. Its threads are not public feedback.
+    reviews = [r for r in nodes(n["reviews"]) if r["state"] != "PENDING"]
+    threads = [
+        t
+        for t in nodes(n["reviewThreads"])
+        if not any(c["state"] == "PENDING" for c in nodes(t.get("comments")))
+    ]
     latest = {}
     for r in reviews:
         if not machine(r, bot) and r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
@@ -164,7 +196,7 @@ def pr_facts(n, bot):
         "rollup": rollup.get("state"),
         "checked_head": commit.get("oid"),
         "partial_checks": truncated(contexts),
-        "unresolved": sum(not t["isResolved"] for t in nodes(n["reviewThreads"])),
+        "unresolved": sum(not t["isResolved"] for t in threads),
         "partial_reviews": truncated(n["reviewThreads"]) or truncated(n["reviews"]),
         "review_digest": digest(reviews),
         "requested": any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()),
@@ -183,7 +215,7 @@ def pr_facts(n, bot):
     }
 
 
-def normalize(name, kind, n, bot):
+def normalize(name, kind, n, bot, roster=None):
     item = {
         "id": item_id(name, kind, n["number"]),
         "repo": name,
@@ -197,10 +229,15 @@ def normalize(name, kind, n, bot):
         "closed": n.get("closedAt"),
         "state": n.get("state") or ("CLOSED" if n.get("closed") else "OPEN"),
         "labels": sorted(label["name"].casefold() for label in nodes(n.get("labels"))),
-        **comment_facts(n, bot),
+        **comment_facts(n, bot, roster),
     }
     if kind == "pr":
         item.update(pr_facts({**n, "repo": name}, bot))
+        # A submitted review can precede any top-level human comment.
+        for r in nodes(n["reviews"]):
+            at = r.get("submittedAt")
+            if at and r["state"] != "PENDING" and not machine(r, bot) and user(r) != user(n):
+                item["first_response"] = min(item["first_response"] or at, at)
     elif kind == "issue":
         refs = [
             ref
@@ -230,9 +267,10 @@ def normalize(name, kind, n, bot):
 class Github:
     """Fixed read operations only. Bind the reader to an immutable user ID."""
 
-    def __init__(self, reader_id, bot):
+    def __init__(self, reader_id, bot, responders=None):
         require(NAME.fullmatch(bot), "invalid machine login")
         self.bot = bot
+        self.responders = validated_roster(responders if responders is not None else {})
         identity = self._api("user", "--jq", "{id,login}")
         require(
             isinstance(reader_id, int)
@@ -317,7 +355,7 @@ class Github:
             for n in nodes(batch):
                 if not opened and n["updatedAt"] < cutoff:
                     return
-                yield normalize(name, kind, n, self.bot)
+                yield normalize(name, kind, n, self.bot, self.responders.get(name))
             info = batch["pageInfo"]
             if not info["hasNextPage"]:
                 return
@@ -325,6 +363,17 @@ class Github:
             require(cursor and cursor not in seen, "invalid pagination")
             seen.add(cursor)
             after = ",after:" + json.dumps(cursor)
+
+    @staticmethod
+    def stable_releases(meta):
+        return [
+            {"tag": r["tagName"], "published": r["publishedAt"], "oid": r["tagCommit"]["oid"]}
+            for r in nodes(meta["releases"])
+            if not r["isDraft"]
+            and not r["isPrerelease"]
+            and r["publishedAt"]
+            and r["tagCommit"]
+        ]
 
     def capture(self, name, at, since=None, days=35, discussions=False):
         meta = self._query(name, META)
@@ -357,15 +406,10 @@ class Github:
                         fields = f"nameWithOwner visibility pr:pullRequest(number:{number}){{{FIELDS['pr']}}}"
                         linked = self._query(name, fields)["pr"]
                         if linked:
-                            items[key] = normalize(name, "pr", linked, self.bot)
-        versions = [
-            {"tag": r["tagName"], "published": r["publishedAt"], "oid": r["tagCommit"]["oid"]}
-            for r in nodes(meta["releases"])
-            if not r["isDraft"]
-            and not r["isPrerelease"]
-            and r["publishedAt"]
-            and r["tagCommit"]
-        ]
+                            items[key] = normalize(
+                                name, "pr", linked, self.bot, self.responders.get(name)
+                            )
+        versions = self.stable_releases(meta)
         return {
             "schema": 1,
             "repo": name,

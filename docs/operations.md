@@ -32,6 +32,14 @@ Add `--workflow OWNER/REPO/NUMERIC_ID` once per public producer to inspect its t
 
 A private operator may run the same command at two chosen times a day. No scheduler is installed. To catch up after downtime, run it again. To re-read a longer history, use `--full --days 90`. An event adapter can also request an immediate refresh. Accept only authenticated delivery metadata, deduplicate event IDs and map the repository against a local allowlist.
 
+## Consistent responder identities
+
+GitHub can show different author associations to organization members and outside readers. Use a local map of trusted responders to make the classification independent of the viewer. Verify the numeric user IDs against a project-approved roster. Example content for `responders.json` is `{"example/project": [123456, 654321]}`. Pass `--responders /private/responders.json` to both `scan` and `inspect`.
+
+For a mapped repository only these IDs count as responders. A report from the same author does not count as a response, and the machine identity is excluded. Unmapped repositories fall back to GitHub's author associations. Refresh with `--full` after a roster change. This map never grants a permission, a vote or merge authority.
+
+The weekly response sample includes submitted human reviews and comments from people other than the author. It excludes pending reviews, draft-only threads and incomplete samples. Before classifying a contribution as unattended, check its full conversation and any linked work.
+
 ## Pausing and recovery
 
 ```sh
@@ -71,7 +79,7 @@ The resulting handoff stays local. Inspect the diff, test log, full module tests
 
 ## Release rehearsal
 
-Use a separate full checkout and the exact [pinned Skills revision](../autopilot/skills.py). The release scripts require Git, Python, GitHub CLI, jq and Helm for charts. The coordinator checks out the requested commit in a temporary clone, isolates Git and CLI configuration and runs the Skill with `--dry-run`. The metadata adapter uses local tags and changelog entries. It omits live contributor enrichment and cannot validate production credentials.
+Use a separate full checkout and the exact [pinned Skills revision](../autopilot/skills.py). The release scripts require Git, Python, GitHub CLI and jq. Chart rehearsals also require Helm and PyYAML in the interpreter running the CLI. The coordinator checks out the requested commit in a temporary clone, isolates Git and CLI configuration and runs the Skill with `--dry-run`. The metadata adapter uses local tags and changelog entries. It omits live contributor enrichment and cannot validate production credentials.
 
 ```sh
 python3 -m autopilot verify-skills /srv/apollo-skills
@@ -84,3 +92,14 @@ Start with [an example request](../examples/release.json). Server and Java use `
 Release fingerprints cover the project, version, commit, channels, announcement digest, expiry, Skill and gates. The `next_step` function accepts only ordered receipts for that plan. Verify each external receipt independently. A rehearsal generates no production receipt. Keep the original Skill's confirmations and the project's protected environments.
 
 After a release, check tag ancestry, verify archive digests, inspect registry manifests for expected platforms, test a consumer and revisit the original report. Record announcement and package evidence separately.
+
+## Check downloaded artifacts
+
+```sh
+python3 -m autopilot verify-artifacts manifest.json \
+  --checkout /srv/checkouts/apollo-java --folder /srv/verified-downloads
+```
+
+Take the [manifest example](../examples/manifest.json) and pin the source commit and expected file digests from authenticated release evidence. Keep it separate from the downloads. Use names from [the artifact policy](../autopilot/artifacts.py). The server requires three GitHub ZIPs, Quick Start its ZIP, Java its client JAR and Helm both chart archives. For Helm the pinned Git index and packages must also agree. Java validates the client artifact only.
+
+For each server and Quick Start image, use an entry such as `"apollo-portal": {"digest": "sha256:…", "metadata": "portal.json"}`. Supply the saved registry tag JSON in the same folder, including Linux amd64 and arm64 descriptors. The check compares metadata against the manifest. It does not fetch layers, verify signatures, execute consumers or authorize publishing. Use independently trusted expectations and recheck a moving tag before publication.

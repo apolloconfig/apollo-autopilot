@@ -9,7 +9,9 @@ from contextlib import closing
 from pathlib import Path
 
 from .github import Github
+from .followup import inspect_item
 from .development import candidate
+from .artifacts import verify_artifacts
 from .health import report_health
 from .model import Guard, canonical, load, now, repo_name, require, save
 from .release import plan, rehearse
@@ -35,8 +37,19 @@ def parser():
     scan = sub.add_parser(
         "scan", help="run one read-only reconciliation and write local reports"
     )
-    scan.add_argument("--reader-id", type=int, required=True)
-    scan.add_argument("--bot-login", required=True)
+    follow = sub.add_parser(
+        "inspect", help="refresh one public item without moving the scan watermark"
+    )
+    for cmd in (scan, follow):
+        cmd.add_argument("--reader-id", type=int, required=True)
+        cmd.add_argument("--bot-login", required=True)
+        cmd.add_argument(
+            "--responders", type=Path, help="private repository to numeric responder ID map"
+        )
+    follow.add_argument("--repo", type=repo_name, required=True)
+    follow.add_argument("--kind", choices=["issue", "pr", "discussion"], required=True)
+    follow.add_argument("--number", type=int, required=True)
+    follow.add_argument("--expected-head")
     group = scan.add_mutually_exclusive_group(required=True)
     group.add_argument("--repo", action="append", type=repo_name)
     group.add_argument("--org")
@@ -73,6 +86,12 @@ def parser():
     change.add_argument("contract", type=Path)
     for arg in ("checkout", "tools", "cache", "test-patch", "fix-patch"):
         change.add_argument("--" + arg, type=Path, required=True)
+    check = sub.add_parser(
+        "verify-artifacts", help="check local release evidence against a trusted manifest"
+    )
+    check.add_argument("manifest", type=Path)
+    check.add_argument("--checkout", type=Path, required=True)
+    check.add_argument("--folder", type=Path, required=True)
     return p
 
 
@@ -95,10 +114,17 @@ def report(store, folder):
 
 def execute(args):
     action = args.command
+    if action == "inspect":
+        client = Github(
+            args.reader_id, args.bot_login, load(args.responders) if args.responders else None
+        )
+        return inspect_item(client, args.repo, args.kind, args.number, args.expected_head), 0
     if action == "drill":
         return drill(), 0
     if action == "replay":
         return [replay(f) for f in args.scenarios], 0
+    if action == "verify-artifacts":
+        return verify_artifacts(load(args.manifest), args.checkout, args.folder), 0
     if action == "verify-skills":
         return verify_checkout(args.checkout), 0
     if action == "rehearse":
@@ -137,7 +163,9 @@ def execute(args):
         if action == "report":
             return report(store, folder), 0
         require(1 <= args.days <= 365, "invalid lookback")
-        client = Github(args.reader_id, args.bot_login)
+        client = Github(
+            args.reader_id, args.bot_login, load(args.responders) if args.responders else None
+        )
         repos = client.org(args.org) if args.org else list(dict.fromkeys(args.repo))
         require(repos, "no public projects found")
         results = []
