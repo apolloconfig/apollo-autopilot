@@ -141,9 +141,13 @@ def release_command(args, cache):
     if args.command == "rehearse":
         require(bool(cache) != bool(args.skills), "select either --skill-cache or --skills")
     raw = load(args.request)
-    require(isinstance(raw, dict) and "skill_commit" not in raw, "invalid release input")
+    require(
+        isinstance(raw, dict) and not {"skill_commit", "skill_checkout"} & raw.keys(),
+        "invalid release input",
+    )
     revision = SKILL_COMMIT
-    if "fingerprint" in raw:
+    saved = "fingerprint" in raw
+    if saved:
         # A persisted plan is never rebuilt against today's main.
         require(
             args.command == "rehearse" and isinstance(raw.get("skill"), dict),
@@ -151,16 +155,12 @@ def release_command(args, cache):
         )
         if cache:
             revision = raw["skill"]["commit"]
-        request = raw
-    else:
-        if cache:
-            revision = refresh(cache)["commit"]
-        request = plan(**raw, skill_commit=revision)
+    elif cache:
+        revision = refresh(cache)["commit"]
+    path = cache.checkout(revision) if cache else getattr(args, "skills", None)
+    request = raw if saved else plan(**raw, skill_commit=revision, skill_checkout=path)
     if args.command == "plan-release":
-        if cache:
-            cache.checkout(revision)
         return request, 0
-    path = cache.checkout(revision) if cache else args.skills
     result = rehearse(
         request,
         path,

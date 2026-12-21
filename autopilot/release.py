@@ -9,35 +9,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .checkpoints import GATES, HELM, JAVA, QUICK, SERVER
 from .model import SHA, digest, require, timestamp
-from .skills import RELEASE, SKILL_COMMIT, reference, verify_checkout
+from .skills import RELEASE, SKILL_COMMIT, reference, verified_gates
 
-SERVER = "apolloconfig/apollo"
-JAVA = SERVER + "-java"
-HELM = SERVER + "-helm-chart"
-QUICK = SERVER + "-quick-start"
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-GATES = {
-    SERVER: (
-        "PUSH_RELEASE_PR",
-        "CREATE_PRERELEASE",
-        "TRIGGER_PACKAGE_WORKFLOW",
-        "TRIGGER_DOCKER_WORKFLOW",
-        "PROMOTE_RELEASE",
-        "CREATE_ANNOUNCEMENT_DISCUSSION",
-        "MANAGE_MILESTONES",
-        "PUSH_POST_RELEASE_PR",
-    ),
-    JAVA: (
-        "PUSH_RELEASE_PR",
-        "CREATE_PRERELEASE",
-        "TRIGGER_RELEASE_WORKFLOW",
-        "CREATE_ANNOUNCEMENT_DISCUSSION",
-        "PUSH_POST_RELEASE_PR",
-    ),
-    QUICK: ("TRIGGER_SYNC_WORKFLOW", "TRIGGER_DOCKER_WORKFLOW"),
-    HELM: ("REVIEW_CHART_DIFF", "PUSH_BRANCH", "CREATE_PR"),
-}
 CHANNELS = {
     SERVER: ("github-release", "docker", "discussion"),
     JAVA: ("github-release", "maven-central", "discussion"),
@@ -46,7 +22,17 @@ CHANNELS = {
 }
 
 
-def plan(repo, version, commit, body, expires, *, skill_commit=SKILL_COMMIT, **options):
+def plan(
+    repo,
+    version,
+    commit,
+    body,
+    expires,
+    *,
+    skill_commit=SKILL_COMMIT,
+    skill_checkout=None,
+    **options,
+):
     require(
         repo in RELEASE and VERSION.fullmatch(version) and SHA.fullmatch(commit),
         "invalid release target",
@@ -55,6 +41,11 @@ def plan(repo, version, commit, body, expires, *, skill_commit=SKILL_COMMIT, **o
     timestamp(expires)
     keys = {"next_snapshot", "highlights", "branch", "previous", "chart_patch"}
     require(not set(options) - keys, "unexpected argument")
+    if skill_checkout is None:
+        require(skill_commit == SKILL_COMMIT, "an updated Skill requires its verified checkout")
+        gates = GATES
+    else:
+        gates = verified_gates(skill_checkout, skill_commit)
     args = ["run", "--dry-run"]
     if repo != HELM:
         args.extend(
@@ -97,16 +88,16 @@ def plan(repo, version, commit, body, expires, *, skill_commit=SKILL_COMMIT, **o
         "expires": expires,
         "skill": reference(RELEASE[repo], skill_commit),
         "channels": list(CHANNELS[repo]),
-        "gates": list(GATES[repo]),
+        "gates": list(gates[repo]),
         "options": options,
         "arguments": args,
     }
     return {**request, "fingerprint": digest(request)}
 
 
-def next_step(request, receipts, at, *, skill_commit=SKILL_COMMIT):
+def next_step(request, receipts, at, *, skill_commit=SKILL_COMMIT, skill_checkout=None):
     """Reconcile in order. Missing or uncertain evidence never implies success."""
-    verify_plan(request, skill_commit=skill_commit)
+    verify_plan(request, skill_commit=skill_commit, skill_checkout=skill_checkout)
     require(timestamp(at) < timestamp(request["expires"]), "expired plan")
     steps = request["gates"]
     require(not set(receipts) - set(steps), "receipt outside scope")
@@ -126,14 +117,15 @@ def next_step(request, receipts, at, *, skill_commit=SKILL_COMMIT):
     return {"step": None, "state": "check_artifacts_and_acceptance"}
 
 
-def verify_plan(request, *, skill_commit=SKILL_COMMIT):
+def verify_plan(request, *, skill_commit=SKILL_COMMIT, skill_checkout=None):
     require(
         digest({k: v for k, v in request.items() if k != "fingerprint"})
         == request["fingerprint"],
         "plan changed",
     )
     require(
-        isinstance(request.get("options"), dict) and "skill_commit" not in request["options"],
+        isinstance(request.get("options"), dict)
+        and not {"skill_commit", "skill_checkout"} & request["options"].keys(),
         "unexpected Skill override",
     )
     baseline = plan(
@@ -143,6 +135,7 @@ def verify_plan(request, *, skill_commit=SKILL_COMMIT):
         "preview",
         request["expires"],
         skill_commit=skill_commit,
+        skill_checkout=skill_checkout,
         **request["options"],
     )
     for k in baseline.keys() - {"announcement_sha256", "fingerprint"}:
@@ -151,8 +144,8 @@ def verify_plan(request, *, skill_commit=SKILL_COMMIT):
 
 def rehearse(request, skills, checkout, chart_diff=b"", *, skill_commit=SKILL_COMMIT):
     """Use a throwaway clone. Some Skills create drafts even in dry-run mode."""
-    verify_plan(request, skill_commit=skill_commit)
-    verify_checkout(skills, skill_commit)
+    require(skills is not None, "expected a Skill checkout")
+    verify_plan(request, skill_commit=skill_commit, skill_checkout=skills)
     repo = request["repo"]
     script = Path(skills).resolve() / RELEASE[repo] / "scripts" / "release_flow.py"
     with tempfile.TemporaryDirectory(prefix="release-preview-") as folder:

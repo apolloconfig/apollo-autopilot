@@ -6,8 +6,9 @@ import tempfile
 from datetime import timedelta
 from pathlib import Path
 
+from .checkpoints import require_preserved
 from .model import SHA, canonical, iso, load, now, require, save, timestamp
-from .skills import SKILL_COMMIT, SKILL_REPO, git, reference, verify_checkout
+from .skills import SKILL_COMMIT, SKILL_REPO, git, reference, verified_gates, verify_checkout
 
 REMOTE = SKILL_REPO + ".git"
 BRANCH = "refs/heads/main"
@@ -53,6 +54,7 @@ class SkillCache:
         require(
             isinstance(state, dict)
             and isinstance(state.get("accepted"), list)
+            and isinstance(state.get("release_gates", {}), dict)
             and all(isinstance(v, str) and SHA.fullmatch(v) for v in state["accepted"])
             and all(k in state for k in ("checked_at", "attempted_at", "error")),
             "invalid Skill manifest",
@@ -99,14 +101,18 @@ class SkillCache:
         path = self.checkout(ref["commit"])
         return {"skill": ref, "text": (path / name / "SKILL.md").read_text(encoding="utf-8")}
 
-    def _install(self, tip, prior):
+    def _install(self, tip, prior, previous_gates):
+        def validate(path):
+            gates = verified_gates(path, tip)
+            require_preserved(previous_gates, gates)
+            return gates
+
         target = self.root / tip
         require(not target.is_symlink(), "unexpected Skill link")
         if target.exists():
             # Includes a crash after the directory rename but before manifest publication.
             git(target, "merge-base", "--is-ancestor", prior, tip)
-            verify_checkout(target, tip)
-            return
+            return validate(target)
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=self.root) as tmp:
             stage = Path(tmp) / "source"
             git(
@@ -126,8 +132,9 @@ class SkillCache:
             require(git(stage, "rev-parse", "HEAD") == tip, "main changed during refresh")
             git(stage, "merge-base", "--is-ancestor", prior, tip)
             git(stage, "switch", "--detach", tip)
-            verify_checkout(stage, tip)
+            gates = validate(stage)
             stage.rename(target)
+            return gates
 
     def refresh(self, *, force=False):
         # Serialize only writers. A chat or a running release always reads an intact snapshot.
@@ -150,13 +157,18 @@ class SkillCache:
                 tip = _tip(self.root)
                 state["observed_main"] = tip
                 step = "validation"
-                self._install(tip, versions[-1] if versions else SKILL_COMMIT)
+                prior = versions[-1] if versions else SKILL_COMMIT
+                previous = state.get("release_gates")
+                if versions and previous is None and tip != prior:
+                    # A manifest written by an older coordinator has no gate history.
+                    previous = verified_gates(self.root / prior, prior)
+                gates = self._install(tip, prior, previous or {})
             except (OSError, ValueError, subprocess.SubprocessError):
                 # A failed poll does not advance the success clock or replace a working pin.
                 state["error"] = step
                 status = "stale"
             else:
-                state.update(checked_at=now(), error=None)
+                state.update(checked_at=now(), error=None, release_gates=gates)
                 status = "unchanged"
                 if not versions or tip != versions[-1]:
                     versions.append(tip)

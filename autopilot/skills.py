@@ -6,6 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from .checkpoints import GATES, HELM, JAVA, QUICK, SERVER, checkpoints, require_preserved
 from .model import SHA, require
 
 SKILL_REPO = "https://github.com/apolloconfig/apollo-skills"
@@ -25,10 +26,10 @@ SKILLS = {
     "follow_up": "apollo-issue-review",
 }
 RELEASE = {
-    "apolloconfig/apollo": "apollo-release",
-    "apolloconfig/apollo-java": "apollo-java-release",
-    "apolloconfig/apollo-quick-start": "apollo-quick-start-release",
-    "apolloconfig/apollo-helm-chart": "apollo-helm-chart-release",
+    SERVER: "apollo-release",
+    JAVA: "apollo-java-release",
+    QUICK: "apollo-quick-start-release",
+    HELM: "apollo-helm-chart-release",
 }
 NAMES = sorted({*SKILLS.values(), *RELEASE.values()})
 
@@ -82,6 +83,12 @@ def git(path, *args, timeout=20):
 
 
 def verify_checkout(path, commit=SKILL_COMMIT):
+    verified_gates(path, commit)
+    return NAMES.copy()
+
+
+def verified_gates(path, commit):
+    """Check the complete checkout and return its ordered confirmation requirements."""
     path = Path(path).resolve(strict=True)
     require(git(path, "rev-parse", "--show-toplevel") == str(path), "invalid Skills root")
     require(git(path, "rev-parse", "HEAD") == commit, "unexpected Skill commit")
@@ -94,7 +101,9 @@ def verify_checkout(path, commit=SKILL_COMMIT):
         tree and all(line.startswith(("100644 blob ", "100755 blob ")) for line in tree),
         "links and submodules are not allowed in Skills",
     )
-    releases = set()
+    releases = {}
+    repos = {name: repo for repo, name in RELEASE.items()}
+    gates = {}
     for name in NAMES:
         entry = path / name / "SKILL.md"
         require(
@@ -110,10 +119,10 @@ def verify_checkout(path, commit=SKILL_COMMIT):
             and re.findall(r"^name:[ \t]*(.*)$", header, re.MULTILINE) == [name],
             "invalid Skill metadata",
         )
-        if name in RELEASE.values():
+        if name in repos:
             script = entry.parent / "scripts" / "release_flow.py"
             require(script.is_file() and script.resolve() == script, "missing release script")
-            releases.add(script)
+            releases[script] = (repos[name], body)
     # Check the syntax of helpers too. Refresh must never import or run upstream code.
     for script in path.glob("*/scripts/**/*.py"):
         require(script.is_file() and script.resolve() == script, "invalid Skill script")
@@ -121,13 +130,17 @@ def verify_checkout(path, commit=SKILL_COMMIT):
             source = script.read_bytes()
             compile(source, str(script), "exec", dont_inherit=True)
             if script in releases:
+                repo, guide = releases[script]
+                syntax = ast.parse(source)
+                gates[repo] = checkpoints(repo, guide, syntax)
                 require(
                     any(
                         isinstance(n, ast.Constant) and n.value == "--dry-run"
-                        for n in ast.walk(ast.parse(source))
+                        for n in ast.walk(syntax)
                     ),
                     "missing release dry run",
                 )
         except (SyntaxError, RecursionError) as exc:
             raise ValueError("invalid Skill script") from exc
-    return NAMES.copy()
+    require_preserved(GATES, gates)
+    return gates

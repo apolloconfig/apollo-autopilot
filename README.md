@@ -32,7 +32,7 @@ By default, the first scan reads all open issues and PRs, plus issues, PRs and e
 
 State lives under `~/.local/state/apollo-autopilot`. Set `--state /private/path` **before** the command to isolate a pilot, organization scan or rehearsal. Keep state outside the checkout.
 
-To share [automatically refreshed Skills](docs/operations.md#refresh-apollo-skills), add `--skill-cache /private/skill-cache` before `scan`. Scans and new release plans check upstream at most once per six hours after a successful refresh. Old handoffs and saved plans retain their recorded commit. Without a cache, the bundled pin remains in effect.
+To share [automatically refreshed Skills](docs/operations.md#refresh-apollo-skills), add `--skill-cache /private/skill-cache` before `scan`. Scans and new release plans check upstream at most once per six hours after a successful refresh. New plans include added confirmation steps from the verified revision. Old handoffs and saved plans retain their recorded commit. Without a cache, the bundled pin remains in effect.
 
 | Local output | What it tells you |
 | --- | --- |

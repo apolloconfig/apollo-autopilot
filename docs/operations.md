@@ -118,6 +118,8 @@ Pass `--skill-cache` before the subcommand. Without it, the command keeps the [b
 
 This is an elapsed-time check at invocation. No background timer runs. Writers take a lock and recheck the clock. Each candidate comes from the fixed public repository at the exact advertised tip. It must descend from the last accepted revision or the initial bundled revision. The coordinator validates clean Git state, regular files, registered entry names, Python syntax and the dry-run option of all four release flows. It never imports the candidate during refresh. Static checks cannot establish that a script is safe or compatible with a live publisher.
 
+For Server, Java and Quick Start, the ordered list under `### Supported checkpoints` in each Skill guide must match both the script's `CHECKPOINTS` set and the literal names used in `_checkpoint` calls. A revision can add confirmations, such as milestone management in Java. Deleting or reordering earlier confirmations, or changing the checkpoint format, requires an adapter review. Until then the previous revision stays active. Helm uses the coordinator's manual chart checks.
+
 Each accepted revision has a directory named by its full commit. Only a completed validation can replace `active.json`. Preserve all directories referenced by ongoing tasks and the manifest together. A reader can keep using its version throughout an update.
 
 If a fetch or validation fails, `skills-status` shows the error stage, observed tip if known, active commit, last success and next eligible check. Scans can still reconcile GitHub. An explicit failed refresh exits with code 2. The next eligible call retries after 15 minutes. On first startup without an installed copy, scans can still link to the bundled pin, but reading files and running scripts from the cache require a verified installation. A modified copy fails verification. Recover a clean copy at the same revision before resuming.
@@ -148,7 +150,17 @@ python3 -m autopilot --skill-cache "$cache" rehearse plan.json \
   --checkout /srv/checkouts/apollo-java
 ```
 
-A fresh `rehearse request.json` can also select the latest verified Skill. The result includes the Skill reference and the plan fingerprint. When calling `next_step` from a trusted adapter, resolve the recorded revision through `SkillCache.checkout` first and pass that trusted revision as `skill_commit`. A different revision changes the fingerprint. Never reuse receipts from another plan. The CLI exposes rehearsal only.
+A fresh `rehearse request.json` can also select the latest verified Skill. The result includes the Skill reference and the plan fingerprint. The CLI exposes rehearsal only. A trusted adapter can check the next required confirmation against the exact saved revision.
+
+```python
+revision = saved_plan["skill"]["commit"]
+step = next_step(
+    saved_plan, receipts, at,
+    skill_commit=revision, skill_checkout=cache.checkout(revision),
+)
+```
+
+The coordinator rechecks the expected steps against that checkout. A different revision changes the fingerprint. Never reuse receipts from another plan. The original Skill may require a live preview before accepting a confirmation.
 
 Start with [an example request](../examples/release.json). Server and Java use `next_snapshot` and `highlights`. Server also accepts `branch` and `previous`. Quick Start takes the release version. Helm requires the SHA-256 of a two-chart version diff in `chart_patch` and the exact file through `--chart-diff`.
 

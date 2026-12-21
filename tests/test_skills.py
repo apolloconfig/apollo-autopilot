@@ -11,7 +11,7 @@ from unittest.mock import patch
 from autopilot import skill_cache
 from autopilot.cli import execute, parser
 from autopilot.model import Guard, add, canonical, digest
-from autopilot.release import JAVA, next_step, verify_plan
+from autopilot.release import GATES, HELM, JAVA, next_step, verify_plan
 from autopilot.skill_cache import SkillCache
 from autopilot.skills import NAMES, RELEASE, SKILL_COMMIT, git, verify_checkout
 from tests.test_followup import ReadOnlyFixture, github_issue
@@ -39,8 +39,20 @@ def commit(path):
     return git(path, "rev-parse", "HEAD")
 
 
-def script(label):
-    return (
+def guide(name, gates):
+    content = f"---\nname: {name}\n---\nOriginal guide\n"
+    if gates:
+        content += "\n### Supported checkpoints\n\n" + "".join(f"- `{g}`\n" for g in gates)
+    return content
+
+
+def script(label, gates=GATES[JAVA]):
+    declarations = ""
+    if gates:
+        declarations = "CHECKPOINTS = {" + ", ".join(map(repr, gates)) + "}\n"
+        declarations += "def run(flow):\n"
+        declarations += "".join(f"    flow._checkpoint({g!r}, 'preview')\n" for g in gates)
+    return declarations + (
         "import sys\n"
         'assert __name__ == "__main__" and "--dry-run" in sys.argv\n'
         f'print("{label}")\n'
@@ -54,13 +66,15 @@ class Refresh(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         cls.seed = Path(temp.name) / "source"
         init(cls.seed)
+        required = {name: GATES[repo] for repo, name in RELEASE.items() if repo != HELM}
         for name in NAMES:
+            gates = required.get(name, ())
             folder = cls.seed / name
             folder.mkdir()
-            (folder / "SKILL.md").write_text(f"---\nname: {name}\n---\nOriginal guide\n")
+            (folder / "SKILL.md").write_text(guide(name, gates))
             if name in RELEASE.values():
                 (folder / "scripts").mkdir()
-                (folder / "scripts/release_flow.py").write_text(script("original"))
+                (folder / "scripts/release_flow.py").write_text(script("original", gates))
         cls.first = commit(cls.seed)
 
     def setUp(self):
@@ -87,6 +101,94 @@ class Refresh(unittest.TestCase):
         self.flow.write_text(script("upgraded"))
         return commit(self.remote)
 
+    def update_checkpoints(self, gates):
+        self.flow.write_text(script("updated", gates))
+        (self.remote / RELEASE[JAVA] / "SKILL.md").write_text(guide(RELEASE[JAVA], gates))
+        return commit(self.remote)
+
+    def test_plan_picks_up_a_new_confirmation_without_changing_old_receipts(self):
+        request = Path(__file__).resolve().parents[1] / "examples/release.json"
+        old = self.cli("plan-release", request)
+        old_gates = old["gates"]
+        self.assertEqual(old_gates, list(GATES[JAVA]))
+        gates = [*old_gates[:-1], "MANAGE_MILESTONES", old_gates[-1]]
+        revision = self.update_checkpoints(gates)
+        self.clock.return_value = add(START, hours=6)
+        updated = self.cli("plan-release", request)
+        self.assertEqual(updated["gates"], gates)
+        self.assertEqual(updated["skill"]["commit"], revision)
+        self.assertNotEqual(updated["fingerprint"], old["fingerprint"])
+        selected = dict(skill_commit=revision, skill_checkout=self.cache.checkout(revision))
+        original = dict(skill_commit=self.first, skill_checkout=self.cache.checkout(self.first))
+
+        def receipts(plan):
+            return {
+                g: dict(step=g, plan=plan["fingerprint"], status="verified", evidence="example")
+                for g in old_gates[:-1]
+            }
+
+        self.assertEqual(
+            next_step(old, receipts(old), START, **original)["step"], old_gates[-1]
+        )
+        self.assertEqual(
+            next_step(updated, receipts(updated), START, **selected)["step"],
+            "MANAGE_MILESTONES",
+        )
+        with self.assertRaises(Guard):
+            next_step(updated, receipts(old), START, **selected)
+        with self.assertRaises(Guard):
+            verify_plan(updated, skill_commit=revision)
+        for edit in (
+            {"gates": old_gates},
+            {"options": {**updated["options"], "skill_checkout": "."}},
+        ):
+            forged = {**updated, **edit}
+            forged["fingerprint"] = digest(
+                {k: v for k, v in forged.items() if k != "fingerprint"}
+            )
+            with self.assertRaises(Guard):
+                verify_plan(forged, **selected)
+
+    def test_refresh_cannot_drop_a_checkpoint_added_by_a_previous_revision(self):
+        self.cache.refresh()
+        added = (*GATES[JAVA], "EXTRA_CHECK")
+        accepted = self.update_checkpoints(added)
+        self.assertEqual(self.cache.refresh(force=True)["commit"], accepted)
+        self.update_checkpoints(GATES[JAVA])
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                if legacy:
+                    state = json.loads(self.cache.manifest.read_text())
+                    del state["release_gates"]
+                    self.cache.manifest.write_text(canonical(state))
+                result = SkillCache(self.cache.root).refresh(force=True)
+                self.assertEqual((result["error"], result["commit"]), ("validation", accepted))
+
+    def test_incompatible_checkpoint_changes_retain_the_last_good_skill(self):
+        self.cache.refresh()
+        base = GATES[JAVA]
+        changed = (*base, "EXTRA_CHECK")
+        for gates in (base[1:], base[::-1], (*base, base[-1])):
+            with self.subTest(gates=gates):
+                self.update_checkpoints(gates)
+                self.assertEqual(self.cache.refresh(force=True)["error"], "validation")
+        path = self.remote / RELEASE[JAVA] / "SKILL.md"
+        path.write_text(guide(RELEASE[JAVA], changed))
+        draft = script("new", changed)
+        for content in (
+            script("new", base),
+            draft.replace("flow._checkpoint('EXTRA_CHECK'", "flow._checkpoint(variable"),
+            draft.replace("flow._checkpoint('EXTRA_CHECK'", "flow._checkpoint('OTHER_CHECK'"),
+            draft.replace("CHECKPOINTS =", "OLD ="),
+        ):
+            self.flow.write_text(content)
+            bad = commit(self.remote)
+            result = self.cache.refresh(force=True)
+            self.assertEqual((result["error"], result["commit"]), ("validation", self.first))
+            self.assertFalse((self.cache.root / bad).exists())
+        fixed = self.update_checkpoints(changed)
+        self.assertEqual(self.cache.refresh(force=True)["commit"], fixed)
+
     def test_crash_between_install_and_activation_keeps_the_previous_pin(self):
         self.cache.refresh()
         new = self.upgrade()
@@ -104,16 +206,15 @@ class Refresh(unittest.TestCase):
         raw = json.loads(
             (Path(__file__).resolve().parents[1] / "examples/release.json").read_text()
         )
-        raw["skill_commit"] = "0" * 40
         f = self.root / "request.json"
-        f.write_text(canonical(raw))
         with patch.object(skill_cache, "_tip", side_effect=AssertionError("network")):
-            with self.assertRaises(Guard):
-                self.cli("plan-release", f)
-            with self.assertRaises(Guard):
-                self.cli("rehearse", f, "--skills", self.remote, "--checkout", self.root)
+            for key in ("skill_commit", "skill_checkout"):
+                f.write_text(canonical({**raw, key: "0" * 40}))
+                with self.assertRaises(Guard):
+                    self.cli("plan-release", f)
+                with self.assertRaises(Guard):
+                    self.cli("rehearse", f, "--checkout", self.root)
         # Legacy operation continues to use the compiled pin without a cache or network.
-        del raw["skill_commit"]
         f.write_text(canonical(raw))
         result, status = execute(parser().parse_args(["plan-release", str(f)]))
         self.assertEqual((status, result["skill"]["commit"]), (0, SKILL_COMMIT))
@@ -299,11 +400,17 @@ class Refresh(unittest.TestCase):
             self.assertEqual(old["log"].strip(), "original")
             self.assertEqual(old["plan"], first["fingerprint"])
         self.assertEqual(
-            next_step(first, {}, START, skill_commit=self.first)["state"],
+            next_step(
+                first,
+                {},
+                START,
+                skill_commit=self.first,
+                skill_checkout=self.cache.checkout(self.first),
+            )["state"],
             "needs_skill_confirmation",
         )
         with self.assertRaises(Guard):
-            verify_plan(first, skill_commit=newer)
+            verify_plan(first, skill_commit=newer, skill_checkout=self.cache.checkout(newer))
         first["skill"]["commit"] = "1" * 40
         first["fingerprint"] = digest({k: v for k, v in first.items() if k != "fingerprint"})
         prior.write_text(canonical(first))
