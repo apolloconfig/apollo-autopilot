@@ -1,0 +1,22 @@
+.github/workflows/ci.yml
+  s_e48f0edeef4206::t_2de650f8da1733 1-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "ced58100e41ec8e517b7c6806ce631d734fc44bf",
+  "prompts": {},
+  "sessions": {
+    "s_e48f0edeef4206": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28ed2-873d-7e93-be93-fcdd7626ba84",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Jason Song <837658+nobodyiam@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_2de650f8da1733": 27
+  }
+}
