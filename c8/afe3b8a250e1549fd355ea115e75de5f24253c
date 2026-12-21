@@ -1,0 +1,29 @@
+docs/operations.md
+  s_e48f0edeef4206::t_d521bfad565a34 125-127
+tests/test_skills.py
+  s_e48f0edeef4206::t_d521bfad565a34 264-292,299-303,307-314,321-322
+  s_e48f0edeef4206::t_ac33fd8ee56622 293-298,304-306,315-320
+autopilot/skill_cache.py
+  s_e48f0edeef4206::t_d521bfad565a34 27-34,42-47,57-69,152,187,189
+  s_e48f0edeef4206::t_ac33fd8ee56622 48-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "c8afe3b8a250e1549fd355ea115e75de5f24253c",
+  "prompts": {},
+  "sessions": {
+    "s_e48f0edeef4206": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28ed2-873d-7e93-be93-fcdd7626ba84",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Jason Song <837658+nobodyiam@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_ac33fd8ee56622": 23,
+    "t_d521bfad565a34": 23
+  }
+}
