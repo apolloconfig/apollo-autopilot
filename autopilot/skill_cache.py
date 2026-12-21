@@ -24,12 +24,47 @@ def _recent(stamp, at, window):
 
 
 def _tip(root):
-    fields = git(root, "ls-remote", "--exit-code", "--refs", REMOTE, BRANCH).split()
+    # Share the existing 20s lookup budget between two connections. An invalid
+    # reply is a validation failure and must not start another network attempt.
+    args = ("ls-remote", "--exit-code", "--refs", REMOTE, BRANCH)
+    try:
+        reply = git(root, *args, timeout=10)
+    except subprocess.SubprocessError:
+        reply = git(root, *args, timeout=10)
+    fields = reply.split()
     require(
         len(fields) == 2 and fields[1] == BRANCH and SHA.fullmatch(fields[0]),
         "invalid main ref",
     )
     return fields[0]
+
+
+class _DownloadError(OSError):
+    """The branch was resolved but the checkout could not be downloaded."""
+
+
+def _download(tmp):
+    args = (
+        "clone",
+        "--no-checkout",
+        "--no-recurse-submodules",
+        "--single-branch",
+        "--branch",
+        "main",
+        "--no-tags",
+        "--template=",
+        REMOTE,
+    )
+    # An interrupted clone may leave a partial tree. Both attempts use private
+    # directories, and only the successful one may enter the validation path.
+    for name in ("source", "retry"):
+        stage = Path(tmp) / name
+        try:
+            git(tmp, *args, str(stage), timeout=30)
+            return stage
+        except subprocess.SubprocessError as exc:
+            if name == "retry":
+                raise _DownloadError("Skill download failed") from exc
 
 
 class SkillCache:
@@ -114,21 +149,7 @@ class SkillCache:
             git(target, "merge-base", "--is-ancestor", prior, tip)
             return validate(target)
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=self.root) as tmp:
-            stage = Path(tmp) / "source"
-            git(
-                tmp,
-                "clone",
-                "--no-checkout",
-                "--no-recurse-submodules",
-                "--single-branch",
-                "--branch",
-                "main",
-                "--no-tags",
-                "--template=",
-                REMOTE,
-                str(stage),
-                timeout=60,
-            )
+            stage = _download(tmp)
             require(git(stage, "rev-parse", "HEAD") == tip, "main changed during refresh")
             git(stage, "merge-base", "--is-ancestor", prior, tip)
             git(stage, "switch", "--detach", tip)
@@ -163,9 +184,9 @@ class SkillCache:
                     # A manifest written by an older coordinator has no gate history.
                     previous = verified_gates(self.root / prior, prior)
                 gates = self._install(tip, prior, previous or {})
-            except (OSError, ValueError, subprocess.SubprocessError):
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 # A failed poll does not advance the success clock or replace a working pin.
-                state["error"] = step
+                state["error"] = "download" if isinstance(exc, _DownloadError) else step
                 status = "stale"
             else:
                 state.update(checked_at=now(), error=None, release_gates=gates)

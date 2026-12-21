@@ -122,7 +122,9 @@ For Server, Java and Quick Start, the ordered list under `### Supported checkpoi
 
 Each accepted revision has a directory named by its full commit. Only a completed validation can replace `active.json`. Preserve all directories referenced by ongoing tasks and the manifest together. A reader can keep using its version throughout an update.
 
-If a fetch or validation fails, `skills-status` shows the error stage, observed tip if known, active commit, last success and next eligible check. Scans can still reconcile GitHub. An explicit failed refresh exits with code 2. The next eligible call retries after 15 minutes. On first startup without an installed copy, scans can still link to the bundled pin, but reading files and running scripts from the cache require a verified installation. A modified copy fails verification. Recover a clean copy at the same revision before resuming.
+Each eligible check can retry a failed Git lookup or download once. The two attempts share a 20-second lookup budget and a 60-second download budget. A retry uses its own temporary directory. Validation failures never trigger an immediate retry.
+
+If the check fails, `skills-status` shows the error stage (`lookup`, `download` or `validation`), observed tip if known, active commit, last success and next eligible check. Scans can still reconcile GitHub. An explicit failed refresh exits with code 2. The next eligible call retries after 15 minutes. On first startup without an installed copy, scans can still link to the bundled pin, but reading files and running scripts from the cache require a verified installation. A modified copy fails verification. Recover a clean copy at the same revision before resuming.
 
 Use the handoff's exact name and commit to resolve its instructions. For example, given a previously accepted revision in `$revision`, a read-only adapter can retrieve the entry as JSON.
 

@@ -261,6 +261,65 @@ class Refresh(unittest.TestCase):
             self.assertEqual(self.cli("refresh-skills", "--force")["status"], "unchanged")
             self.assertEqual(tip.call_count, 3)
 
+    def test_network_retries_use_separate_directories_and_keep_the_original_time_budget(self):
+        calls = {"ls-remote": [], "clone": []}
+
+        def flaky(path, command, *args, **kwargs):
+            if command in calls:
+                calls[command].append(kwargs["timeout"])
+                if command == "clone":
+                    stage = Path(args[-1])
+                    self.assertFalse(stage.exists())
+                    if len(calls[command]) == 1:
+                        stage.mkdir()
+                        (stage / "interrupted").touch()
+                        raise subprocess.CalledProcessError(128, command)
+                elif len(calls[command]) == 1:
+                    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return git(path, command, *args, **kwargs)
+
+        with patch.object(skill_cache, "git", side_effect=flaky):
+            self.assertEqual(self.cache.refresh()["status"], "updated")
+            self.assertEqual(self.cache.refresh()["status"], "cached")
+        self.assertEqual(calls, {"ls-remote": [10, 10], "clone": [30, 30]})
+        self.assertEqual(self.cache.checkout().name, self.first)
+        self.assertFalse(list(self.cache.root.glob(".staging-*")))
+
+    def test_exhausted_transport_and_validation_failures_are_distinguishable(self):
+        self.cache.refresh()
+        self.clock.return_value = add(START, hours=7)
+        self.flow.write_text("invalid syntax!\n")
+        bad = commit(self.remote)
+        for failed, expected in (
+            ("ls-remote", "lookup"),
+            ("clone", "download"),
+            (None, "validation"),
+        ):
+
+            def flaky(path, command, *args, **kwargs):
+                if command == failed:
+                    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+                return git(path, command, *args, **kwargs)
+
+            with self.subTest(step=expected), patch.object(
+                skill_cache, "git", side_effect=flaky
+            ) as calls:
+                stale = self.cache.refresh(force=True)
+                self.assertEqual(self.cache.refresh()["status"], "stale")
+                self.assertEqual(stale["commit"], self.first)
+                self.assertEqual(stale["error"], expected)
+                self.assertEqual(stale["observed_main"], None if failed == "ls-remote" else bad)
+                self.assertEqual(stale["checked_at"], START)
+                self.assertEqual(stale["next_check_at"], add(START, hours=7, minutes=15))
+                operations = [c.args[1] for c in calls.call_args_list]
+                self.assertEqual(
+                    operations.count("ls-remote"), 2 if failed == "ls-remote" else 1
+                )
+                self.assertEqual(
+                    operations.count("clone"), {None: 1, "clone": 2, "ls-remote": 0}[failed]
+                )
+        self.assertFalse((self.cache.root / bad).exists())
+
     def test_failure_keeps_last_good_then_retries(self):
         self.cache.refresh()
         new = self.upgrade()
